@@ -47,6 +47,9 @@ jobs:
       - name: Every installed script's self-check
         continue-on-error: true    # its FAILED lines say which; the whole edit runs either way
         shell: pwsh
+        env:
+          PYTHONUTF8: "1"          # as the studio starts every Python (src/server/paths.ts)
+          PYTHONIOENCODING: utf-8
         run: |
           $app = Join-Path $env:LOCALAPPDATA 'motionmaxxing\current'
           $tools = Join-Path $env:LOCALAPPDATA 'motionmaxxing\tools'

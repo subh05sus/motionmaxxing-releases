@@ -112,6 +112,7 @@ jobs:
           Set-Content -LiteralPath "$e\spans.json" -Value '[]' -Encoding ascii
           Go 'build timeline' @("$cut\build_timeline.py", $src, $e)
           Go 'render the cut' @("$cut\render.py", $src, $e)
+          Go 'check the cut' @("$cut\verify_cut.py", $e)
           Go 'captions' @("$cut\retakes.py", 'captions', $e)
           Go 'plan (default style)' @("$ed\plan.py", "$e\style.json", "$e\captions.json", '--out', "$e\plan.json")
           Go 'draft render' @("$ed\edit.py", 'render', $e, '--draft')

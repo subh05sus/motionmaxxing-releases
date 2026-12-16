@@ -1,0 +1,130 @@
+# A Windows release, tried the way a new user gets it: the real install line on a clean Windows, then the studio's own
+# checks, the engine's setup, every installed script's self-check, and one whole edit with no Claude (a spoken test clip
+# made here: transcribe, cut, captions, plan, a draft render). Run after a release has its Windows package:
+#   gh workflow run windows-check.yml -R subh05sus/motionmaxxing-releases
+# Secret MM_CODE: a code the site accepts for installs.
+name: windows check
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: "The site whose install.ps1 to run"
+        default: "https://marlicut.com"
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      MM_CODE: ${{ secrets.MM_CODE }}
+      MM_UPDATE: "1"               # no Claude sign-in: nobody is there to click it
+      SITE: ${{ inputs.site }}
+    steps:
+      - name: Install (the real line, in Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          irm "$env:SITE/install.ps1" | iex
+          $base = Join-Path $env:LOCALAPPDATA 'motionmaxxing'
+          if (-not (Test-Path "$base\current\bin\mm.mjs")) { Get-Content "$base\install.log" -Tail 80 -ErrorAction SilentlyContinue; throw 'the install did not finish' }
+          "$base\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Version and mm check
+        shell: pwsh
+        run: |
+          mm version
+          mm check
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Engine setup (mm setup)
+        shell: pwsh
+        run: |
+          mm setup
+          $code = $LASTEXITCODE
+          mm doctor
+          if ($code) { exit 1 }
+      - name: Every installed script's self-check
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'motionmaxxing\current'
+          $tools = Join-Path $env:LOCALAPPDATA 'motionmaxxing\tools'
+          $env:Path = "$tools\ffmpeg\bin;$tools\node;$tools\whisper;$tools\git\cmd;$env:Path"
+          $py = Join-Path $env:USERPROFILE '.motionmaxxing\venv\Scripts\python.exe'
+          $runner = @'
+          import pathlib, subprocess, sys, time
+          app = pathlib.Path(sys.argv[1])
+          bad, ok, t0 = [], 0, time.time()
+          for f in sorted((app / "plugin").rglob("*.py")):
+              if "node_modules" in f.parts or "__pycache__" in f.parts:
+                  continue
+              src = f.read_text(encoding="utf-8", errors="ignore")
+              if '"demo"' not in src or "__main__" not in src:
+                  continue
+              rel = f.relative_to(app).as_posix()
+              try:
+                  r = subprocess.run([sys.executable, str(f), "demo"], cwd=app, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+                  code, said = r.returncode, (r.stderr or r.stdout).strip().splitlines()[-3:]
+              except subprocess.TimeoutExpired:
+                  code, said = -1, ["timed out"]
+              if code:
+                  bad.append(rel)
+                  print(f"FAIL {rel}: " + " | ".join(said), flush=True)
+              else:
+                  ok += 1
+                  print(f"ok   {rel}", flush=True)
+          print(f"\n{ok} passed, {len(bad)} failed in {time.time() - t0:.0f}s")
+          for b in bad:
+              print("FAILED:", b)
+          '@
+          Set-Content "$env:RUNNER_TEMP\selfcheck.py" $runner -Encoding utf8
+          & $py "$env:RUNNER_TEMP\selfcheck.py" $app 2>&1 | Tee-Object "$env:RUNNER_TEMP\selfcheck.log"
+      - name: One whole edit (no Claude)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:LOCALAPPDATA 'motionmaxxing\current'
+          $tools = Join-Path $env:LOCALAPPDATA 'motionmaxxing\tools'
+          $env:Path = "$tools\ffmpeg\bin;$tools\node;$tools\whisper;$tools\git\cmd;$env:Path"
+          $env:MM_LIBRARY = Join-Path $env:RUNNER_TEMP 'lib'
+          $e = Join-Path $env:MM_LIBRARY 'edits\ci'
+          New-Item -ItemType Directory -Force $e | Out-Null
+          # a spoken clip: Windows' own voice over a test picture
+          Add-Type -AssemblyName System.Speech
+          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $s.SetOutputToWaveFile("$env:RUNNER_TEMP\voice.wav")
+          $s.Speak('Hello. This is a short test of the editing studio on Windows. It cuts the pauses, writes the captions, and renders a draft. That is all for today.')
+          $s.Dispose()
+          $src = "$env:RUNNER_TEMP\source.mp4"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=720x1280:rate=30 -i "$env:RUNNER_TEMP\voice.wav" -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac $src
+          $py = Join-Path $env:USERPROFILE '.motionmaxxing\venv\Scripts\python.exe'
+          $cut = Join-Path $app 'plugin\skills\cut\scripts'
+          $ed = Join-Path $app 'plugin\skills\edit\scripts'
+          function Go([string]$what, [string[]]$a) {
+            Write-Host "== $what"
+            $t = Get-Date
+            & $py @a
+            if ($LASTEXITCODE) { throw "$what failed ($LASTEXITCODE)" }
+            Write-Host "   took $([int]((Get-Date) - $t).TotalSeconds)s"
+          }
+          Go 'transcribe' @("$cut\transcribe.py", $src, "$e\words.raw.json")
+          Go 'retakes propose' @("$cut\retakes.py", 'propose', $e)
+          Set-Content -LiteralPath "$e\spans.json" -Value '[]' -Encoding ascii
+          Go 'build timeline' @("$cut\build_timeline.py", $src, $e)
+          Go 'render the cut' @("$cut\render.py", $src, $e)
+          Go 'captions' @("$cut\retakes.py", 'captions', $e)
+          Go 'plan (default style)' @("$ed\plan.py", "$e\style.json", "$e\captions.json", '--out', "$e\plan.json")
+          Go 'draft render' @("$ed\edit.py", 'render', $e, '--draft')
+          $out = Join-Path $e 'render-draft.mp4'
+          if (-not (Test-Path $out) -or (Get-Item $out).Length -lt 50000) { throw 'no draft render' }
+          ffprobe -hide_banner -v error -show_entries format=duration:stream=width,height -of default=nw=1 $out
+          Get-Content "$e\captions.txt" -ErrorAction SilentlyContinue | Select-Object -First 10
+      - name: Keep the logs and the render
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-check
+          path: |
+            ${{ runner.temp }}/lib/edits/ci/render-draft.mp4
+            ${{ runner.temp }}/lib/edits/ci/*.json
+            ${{ runner.temp }}/lib/edits/ci/*.txt
+            ${{ runner.temp }}/selfcheck.log
+            ~/AppData/Local/motionmaxxing/install.log
+          if-no-files-found: ignore

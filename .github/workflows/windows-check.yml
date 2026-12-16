@@ -53,6 +53,7 @@ jobs:
           $py = Join-Path $env:USERPROFILE '.motionmaxxing\venv\Scripts\python.exe'
           $runner = @'
           import pathlib, subprocess, sys, time
+          sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # Hindi and German in what a script says
           app = pathlib.Path(sys.argv[1])
           bad, ok, t0 = [], 0, time.time()
           for f in sorted((app / "plugin").rglob("*.py")):

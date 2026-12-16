@@ -37,10 +37,13 @@ jobs:
       - name: Engine setup (mm setup)
         shell: pwsh
         run: |
-          mm setup
-          $code = $LASTEXITCODE
-          mm doctor
-          if ($code) { exit 1 }
+          mm setup | Out-Null
+          # every part ready but Claude's sign-in (nobody signs in on a runner)
+          $said = (mm doctor) -join "`n"
+          Write-Host $said
+          $fix = @($said -split "`n" | Where-Object { $_ -match '^FIX' -and $_ -notmatch 'Claude' })
+          if ($fix.Count) { Write-Host "Not ready: $($fix -join '; ')"; exit 1 }
+          exit 0
       - name: Every installed script's self-check
         shell: pwsh
         run: |
@@ -116,6 +119,10 @@ jobs:
           if (-not (Test-Path $out) -or (Get-Item $out).Length -lt 50000) { throw 'no draft render' }
           ffprobe -hide_banner -v error -show_entries format=duration:stream=width,height -of default=nw=1 $out
           Get-Content "$e\captions.txt" -ErrorAction SilentlyContinue | Select-Object -First 10
+      - name: Gather the logs
+        if: always()
+        shell: pwsh
+        run: Copy-Item (Join-Path $env:LOCALAPPDATA 'motionmaxxing\install.log') $env:RUNNER_TEMP -ErrorAction SilentlyContinue
       - name: Keep the logs and the render
         if: always()
         uses: actions/upload-artifact@v4
@@ -126,5 +133,5 @@ jobs:
             ${{ runner.temp }}/lib/edits/ci/*.json
             ${{ runner.temp }}/lib/edits/ci/*.txt
             ${{ runner.temp }}/selfcheck.log
-            ~/AppData/Local/motionmaxxing/install.log
+            ${{ runner.temp }}/install.log
           if-no-files-found: ignore

@@ -1,0 +1,154 @@
+# What happens on a PC where Windows blocks the studio's own window (Smart App Control and an unsigned program)?
+#   denied: a real install, then an App Control policy that refuses exactly that program: `mm`, the shortcuts and the
+#           installer must still open the studio in a window of its own (Edge's), with pictures of the screen to look at
+#   ask:    what Microsoft's cloud says about our programs today (audit: nothing is stopped)
+# The inputs lay a copy not released yet over the installed one (gzip + base64).
+#   gh workflow run blocked-window.yml -R subh05sus/motionmaxxing-releases
+name: blocked window
+on:
+  workflow_dispatch:
+    inputs:
+      mm:
+        description: "bin/mm.mjs to try (gzip, base64); empty: the released one"
+        default: ""
+      script:
+        description: "install.ps1 to try (gzip, base64); empty: the site's"
+        default: ""
+permissions:
+  contents: read
+env:
+  MM_CODE: ${{ secrets.MM_CODE }}
+  MM_UPDATE: "1"
+jobs:
+  denied:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - &install
+        name: Install (the real line)
+        shell: powershell
+        run: |
+          irm "https://marlicut.com/install.ps1" | iex
+          $base = Join-Path $env:LOCALAPPDATA 'motionmaxxing'
+          if (-not (Test-Path "$base\current\bin\mm.mjs")) { Get-Content "$base\install.log" -Tail 60 -ErrorAction SilentlyContinue; throw 'the install did not finish' }
+          "$base\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          Get-ChildItem "$base\current\app\win\*.exe" | Get-FileHash | Format-List Hash, Path
+      - name: Windows refuses the window from here on
+        shell: powershell
+        run: |
+          $base = Join-Path $env:LOCALAPPDATA 'motionmaxxing'
+          & "$base\bin\mm.cmd" stop
+          Get-Process motionmaxxing -ErrorAction SilentlyContinue | Stop-Process -Force
+          $exe = (Get-Item "$base\current").Target | Select-Object -First 1
+          $exe = Join-Path $exe 'app\win\motionmaxxing.exe'
+          New-Item -ItemType Directory C:\ac | Out-Null
+          $r = New-CIPolicyRule -Level Hash -DriverFilePath $exe -Deny
+          Merge-CIPolicy -PolicyPaths C:\Windows\schemas\CodeIntegrity\ExamplePolicies\AllowAll.xml -OutputFilePath C:\ac\p.xml -Rules $r | Out-Null
+          Set-CIPolicyIdInfo -FilePath C:\ac\p.xml -PolicyName 'deny the window' -ResetPolicyID | Out-Null
+          Set-RuleOption -FilePath C:\ac\p.xml -Option 0
+          Set-RuleOption -FilePath C:\ac\p.xml -Option 3 -Delete
+          [xml]$x = Get-Content C:\ac\p.xml; $id = $x.SiPolicy.PolicyID
+          ConvertFrom-CIPolicy -XmlFilePath C:\ac\p.xml -BinaryFilePath "C:\ac\$id.cip" | Out-Null
+          CiTool.exe --update-policy "C:\ac\$id.cip" -json
+          $said = ''
+          foreach ($i in 1..20) { try { $p = Start-Process $exe -ArgumentList '--check' -PassThru -WindowStyle Hidden; $p.WaitForExit(); Start-Sleep 2 } catch { $said = "$($_.Exception.Message)"; break } }
+          "Windows says: $said"
+          if (-not $said) { throw 'the window still starts: this run proves nothing' }
+      - name: The copy to try
+        shell: pwsh
+        env:
+          MMJS: ${{ inputs.mm }}
+        run: |
+          function Unpack($b, $to) { $g = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($b)), 'Decompress'); $o = [IO.File]::Create($to); $g.CopyTo($o); $o.Close() }
+          if ($env:MMJS) { Unpack $env:MMJS "$env:LOCALAPPDATA\motionmaxxing\current\bin\mm.mjs"; 'mm.mjs laid over' }
+      - name: mm, the shortcuts, the installer
+        shell: pwsh
+        env:
+          SCRIPT: ${{ inputs.script }}
+        run: |
+          $base = Join-Path $env:LOCALAPPDATA 'motionmaxxing'
+          $bad = @()
+          New-Item -ItemType Directory C:\shots | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($n) {
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = [Drawing.Bitmap]::new($b.Width, $b.Height)
+            $g = [Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $i.Save("C:\shots\$n.png"); $g.Dispose(); $i.Dispose()
+          }
+          # the app window: an Edge started with --app, with a window on the screen
+          function AppWindow { @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -match '--app=http://localhost:5199' }) }
+          function Titles { Get-Process msedge, chrome, node, motionmaxxing -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object { "$($_.Name): $($_.MainWindowTitle)" } }
+          function Up { try { (Invoke-WebRequest http://localhost:5199/ -TimeoutSec 5).StatusCode -eq 200 } catch { $false } }
+          function Look($n) {
+            foreach ($i in 1..40) { if ((Up) -and (AppWindow)) { break }; Start-Sleep 1 }
+            Start-Sleep 6; Shot $n
+            "$n | studio up: $(Up) | app windows: $((AppWindow).Count) | $((Titles) -join ' ; ')"
+            if (-not (Up)) { $script:bad += "${n}: the studio does not run" }
+            if (-not (AppWindow)) { $script:bad += "${n}: no window of its own" }
+          }
+          function Close { Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; & "$base\bin\mm.cmd" stop; Start-Sleep 2 }
+
+          & "$base\bin\mm.cmd"; "mm exit: $LASTEXITCODE"; if ($LASTEXITCODE) { $bad += 'mm failed' }
+          Look 'mm'
+          Close
+          & "$base\bin\mm.cmd" stop; if ($LASTEXITCODE) { $bad += 'mm stop fails when nothing runs' }
+
+          & "$base\bin\mm.cmd" app
+          foreach ($d in 'Programs', 'Desktop') {
+            $f = Join-Path ([Environment]::GetFolderPath($d)) 'MarliCut.lnk'
+            $l = (New-Object -ComObject WScript.Shell).CreateShortcut($f); "$d | $($l.TargetPath) | $($l.Arguments) | $($l.WindowStyle) | $($l.IconLocation)"
+          }
+          Start-Process $f      # a double-click
+          Look 'desktop-icon'
+          Close
+
+          # the installer's end, as mm update runs it (its own Windows PowerShell 5.1)
+          $ps1 = "$env:RUNNER_TEMP\install.ps1"
+          if ($env:SCRIPT) { $g = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($env:SCRIPT)), 'Decompress'); $o = [IO.File]::Create($ps1); $g.CopyTo($o); $o.Close() }
+          else { Invoke-WebRequest https://marlicut.com/install.ps1 -OutFile $ps1 }
+          $said = powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -Raw '$ps1' | iex" *>&1 | Out-String
+          $said
+          if ($said -notmatch 'is open' -or $said -match 'The install stopped') { $bad += 'the installer did not end well' }
+          foreach ($i in 1..20) { if (Up) { break }; Start-Sleep 1 }
+          if (-not (Up)) { $bad += 'after the installer the studio does not run' }
+          Get-Content "$base\install.log" -Tail 15
+          # with the window program here but refused, an update from the studio itself hands its port on
+          Close
+          $env:MM_PORT = '5199'; & "$base\bin\mm.cmd"; Remove-Item Env:MM_PORT; Look 'port-handed-on'
+
+          Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077 } -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message.Split("`n")[0] }
+          if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: C:\shots }
+  ask:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - *install
+      - name: What the cloud says
+        shell: powershell
+        run: |
+          $root = (Get-Item "$env:LOCALAPPDATA\motionmaxxing\current").Target | Select-Object -First 1
+          New-Item -ItemType Directory C:\ac\new | Out-Null
+          Copy-Item "$root\app\win\*.exe" C:\ac\new
+          Copy-Item C:\ac\new\mm-device.exe C:\ac\new\control.exe
+          $b = New-Object byte[] 64; (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($b)
+          $o = [IO.File]::Open('C:\ac\new\control.exe', 'Append'); $o.Write($b, 0, 64); $o.Close()
+          Copy-Item C:\Windows\schemas\CodeIntegrity\ExamplePolicies\DefaultWindows_Audit.xml C:\ac\p.xml
+          Set-CIPolicyIdInfo -FilePath C:\ac\p.xml -PolicyName 'ask' -ResetPolicyID | Out-Null
+          Set-RuleOption -FilePath C:\ac\p.xml -Option 3
+          Set-RuleOption -FilePath C:\ac\p.xml -Option 14
+          [xml]$x = Get-Content C:\ac\p.xml; $id = $x.SiPolicy.PolicyID
+          ConvertFrom-CIPolicy -XmlFilePath C:\ac\p.xml -BinaryFilePath "C:\ac\$id.cip" | Out-Null
+          Set-Service WinDefend -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service WinDefend -ErrorAction SilentlyContinue
+          Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamples -DisableRealtimeMonitoring $false -DisableBlockAtFirstSeen $false -ErrorAction Continue
+          appidtel.exe start
+          CiTool.exe --update-policy "C:\ac\$id.cip" -json
+          Start-Sleep 20
+          $since = Get-Date
+          foreach ($e in Get-ChildItem C:\ac\new\*.exe) { try { $p = Start-Process $e.FullName -ArgumentList '--check' -PassThru -WindowStyle Hidden; $null = $p.WaitForExit(20000) } catch { "did not start: $($e.Name) $_" } }
+          Start-Sleep 15
+          $no = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since; Id = 3076, 3077 } -ErrorAction SilentlyContinue | ForEach-Object { $_.Message })
+          foreach ($e in Get-ChildItem C:\ac\new\*.exe) { "{0,-9} {1}" -f $(if ($no -match [regex]::Escape($e.Name)) { 'REFUSED' } else { 'ok' }), $e.Name }
+          if (-not ($no -match 'control\.exe')) { Write-Host '::error::the control was not refused: the cloud was not asked'; exit 1 }

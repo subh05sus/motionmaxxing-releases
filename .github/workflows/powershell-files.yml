@@ -49,6 +49,9 @@ jobs:
             "{0,-28} starts {1} -> exit {2}: {3}" -f $how, $first, $code, ($out | Where-Object { $_ } | Select-Object -Last 1)
             if ($code -or ($out -join '') -notmatch '\[\[1, "retake"\]\]') { $bad++ }
           }
+          # the plugin's JavaScript reader, as installed, on the last (UTF-16) one
+          node --input-type=module -e "import { pathToFileURL } from 'node:url'; const { readText } = await import(pathToFileURL(process.argv[1])); console.log('text.mjs reads UTF-16:', JSON.parse(readText(process.argv[2])).length === 2)" "$base\current\plugin\lib\text.mjs" $w
+          if ($LASTEXITCODE) { $bad++ }
           if ($bad) { Write-Host "::error::$bad of 4 were not read"; exit 1 }
           exit 0
       - name: The studio's own reader, and its repair, on files PowerShell 5.1 wrote

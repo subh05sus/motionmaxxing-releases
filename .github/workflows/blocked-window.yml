@@ -1,5 +1,5 @@
 # What happens on a PC where Windows blocks the studio's own window (Smart App Control and an unsigned program)?
-#   denied: a real install, then an App Control policy that refuses exactly that program: `mm`, the shortcuts and the
+#   denied: a real install, then an App Control policy that refuses our two programs: `mm`, the shortcuts and the
 #           installer must still open the studio in a window of its own (Edge's), with pictures of the screen to look at
 #   ask:    what Microsoft's cloud says about our programs today (audit: nothing is stopped)
 # The inputs lay a copy not released yet over the installed one (gzip + base64).
@@ -13,6 +13,9 @@ on:
         default: ""
       script:
         description: "install.ps1 to try (gzip, base64); empty: the site's"
+        default: ""
+      device:
+        description: "the sign-in helper's stand-in and its probe (gzip, base64, comma between); empty: skipped"
         default: ""
 permissions:
   contents: read
@@ -33,17 +36,32 @@ jobs:
           if (-not (Test-Path "$base\current\bin\mm.mjs")) { Get-Content "$base\install.log" -Tail 60 -ErrorAction SilentlyContinue; throw 'the install did not finish' }
           "$base\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           Get-ChildItem "$base\current\app\win\*.exe" | Get-FileHash | Format-List Hash, Path
-      - name: Windows refuses the window from here on
+      - name: The sign-in helper and its stand-in agree
+        if: inputs.device != ''
+        shell: pwsh
+        env:
+          DEVICE: ${{ inputs.device }}
+        run: |
+          function Unpack($b, $to) { $g = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($b)), 'Decompress'); $o = [IO.File]::Create($to); $g.CopyTo($o); $o.Close() }
+          $ps1, $probe = $env:DEVICE -split ','
+          Unpack $ps1 "$env:RUNNER_TEMP\mm-device.ps1"; Unpack $probe "$env:RUNNER_TEMP\probe.mjs"
+          & "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe" "$env:RUNNER_TEMP\probe.mjs" "$env:LOCALAPPDATA\motionmaxxing\current\app\win\mm-device.exe" "$env:RUNNER_TEMP\mm-device.ps1"
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Windows refuses both programs from here on
+        if: ${{ !cancelled() }}
         shell: powershell
         run: |
           $base = Join-Path $env:LOCALAPPDATA 'motionmaxxing'
-          & "$base\bin\mm.cmd" stop
+          $ErrorActionPreference = 'Continue'; & "$base\bin\mm.cmd" stop 2>&1 | Select-Object -First 1; $ErrorActionPreference = 'Stop'
           Get-Process motionmaxxing -ErrorAction SilentlyContinue | Stop-Process -Force
           $exe = (Get-Item "$base\current").Target | Select-Object -First 1
+          $helper = Join-Path $exe 'app\win\mm-device.exe'
           $exe = Join-Path $exe 'app\win\motionmaxxing.exe'
           New-Item -ItemType Directory C:\ac | Out-Null
           $r = New-CIPolicyRule -Level Hash -DriverFilePath $exe -Deny
-          Merge-CIPolicy -PolicyPaths C:\Windows\schemas\CodeIntegrity\ExamplePolicies\AllowAll.xml -OutputFilePath C:\ac\p.xml -Rules $r | Out-Null
+          $r += New-CIPolicyRule -Level Hash -DriverFilePath $helper -Deny
+          Get-Content -Raw C:\Windows\schemas\CodeIntegrity\ExamplePolicies\AllowAll.xml | Set-Content C:\ac\all.xml -Encoding utf8
+          Merge-CIPolicy -PolicyPaths C:\ac\all.xml -OutputFilePath C:\ac\p.xml -Rules $r | Out-Null
           Set-CIPolicyIdInfo -FilePath C:\ac\p.xml -PolicyName 'deny the window' -ResetPolicyID | Out-Null
           Set-RuleOption -FilePath C:\ac\p.xml -Option 0
           Set-RuleOption -FilePath C:\ac\p.xml -Option 3 -Delete
@@ -101,6 +119,18 @@ jobs:
           Look 'desktop-icon'
           Close
 
+          # the account's own calls, with the helper refused too (a released copy that has the stand-in)
+          & "$base\bin\mm.cmd" start
+          if (Test-Path "$base\current\app\win\mm-device.ps1") {
+            $h = @{ Origin = 'http://localhost:5199' }
+            $a = Invoke-WebRequest http://localhost:5199/api/account/login -Method Post -Headers $h -ContentType 'application/json' -Body '{"email":"nobody@example.com","password":"not-a-password-1"}' -SkipHttpErrorCheck -TimeoutSec 60
+            "sign-in answers: $($a.StatusCode) $($a.Content)"
+            if ($a.Content -match 'CHIP|OFFLINE') { $bad += 'the sign-in did not reach the accounts site' }
+            if (-not (Test-Path "$HOME\.motionmaxxing\account\device.json")) { $bad += 'no device key was made' }
+          }
+          & "$base\bin\mm.cmd" check
+          Close
+
           # the installer's end, as mm update runs it (its own Windows PowerShell 5.1)
           $ps1 = "$env:RUNNER_TEMP\install.ps1"
           if ($env:SCRIPT) { $g = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($env:SCRIPT)), 'Decompress'); $o = [IO.File]::Create($ps1); $g.CopyTo($o); $o.Close() }
@@ -119,7 +149,7 @@ jobs:
           if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
           exit 0
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() }}
         with: { name: shots, path: C:\shots }
   ask:
     runs-on: windows-2025

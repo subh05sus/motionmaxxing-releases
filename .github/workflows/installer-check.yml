@@ -49,7 +49,8 @@ jobs:
           $out = Get-Content -Raw "$env:RUNNER_TEMP\install.ps1" | Invoke-Expression *>&1 | Out-String
           Write-Host $out
           # without a Windows package on the stand-in it stops at the package, after the tools
-          if ($out -notmatch 'It works\.') { throw 'the code check did not pass' }
+          if ($out -notmatch 'Code checked') { throw 'the code check did not pass' }
+          if ($out -notmatch 'Tools ready') { throw 'the tools did not all arrive' }
       - name: The tools are where the app looks, and start
         shell: pwsh
         run: |

@@ -1,77 +1,70 @@
-# Which of the pinned Windows tools does Windows' own app control know? Smart App Control lets an unsigned program run
-# only when Microsoft's cloud knows it. The same cloud answers an App Control policy with the Intelligent Security Graph
-# option; in audit mode nothing is stopped, and the event log says what would have been. Compares the pinned set with
-# the other well-known builds of the same tools.
+# Would Windows' Smart App Control let the pinned tools start? It lets an unsigned program run only when Microsoft's cloud
+# knows that very file. An App Control policy with the Intelligent Security Graph option asks the same cloud; in audit mode
+# nothing is stopped and the event log says what would have been. Run on every new tools-win-N before the installer points
+# there. The control: files known to be refused (tools-win-2's ffprobe.exe) must be refused here too, or the cloud was
+# not asked and the run says nothing.
 name: app control check
 on:
   workflow_dispatch:
-  push:
-    branches: [app-control-check]
+    inputs:
+      tag:
+        description: "the tools release to ask about"
+        default: "tools-win-3"
 permissions:
   contents: read
 jobs:
   ask:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 25
     steps:
       - name: The tools
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $t = 'https://github.com/subh05sus/motionmaxxing-releases/releases/download/tools-win-2'
-          $all = [ordered]@{
-            'pinned-ffmpeg'  = "$t/ffmpeg-n8.1-latest-win64-gpl-8.1.zip"
-            'pinned-whisper-cpu' = "$t/whisper-v1.9.5-win-x64-cpu.zip"
-            'pinned-node' = "$t/node-v24.22.3-win-x64.zip"
-            'gyan-8.1.2-full' = 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-full_build.zip'
-            'gyan-9.1-full' = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.zip'
-            'upstream-whisper' = 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip'
+          New-Item -ItemType Directory C:\ac\new, C:\ac\control, C:\ac\zip | Out-Null
+          gh release download "${{ inputs.tag }}" -R $env:GITHUB_REPOSITORY -D C:\ac\zip -p '*.zip' -p '*.tar.gz'
+          if ($LASTEXITCODE) { exit 1 }
+          gh release download tools-win-2 -R $env:GITHUB_REPOSITORY -D C:\ac -p 'ffmpeg-*.zip'
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem C:\ac\zip | ForEach-Object -Parallel { $d = "C:\ac\new\$($_.BaseName)"; New-Item -ItemType Directory $d | Out-Null; tar -xf $_.FullName -C $d } -ThrottleLimit 4
+          tar -xf (Get-ChildItem C:\ac\ffmpeg-*.zip).FullName -C C:\ac\control
+      - name: What the FFmpeg builds can do (what the old one had and the new one lacks)
+        shell: pwsh
+        run: |
+          $old = (Get-ChildItem C:\ac\control -Recurse -Filter ffmpeg.exe).FullName; $new = (Get-ChildItem C:\ac\new -Recurse -Filter ffmpeg.exe).FullName
+          foreach ($k in 'filters','encoders','decoders','muxers','demuxers','protocols') {
+            $a = & $old -hide_banner "-$k" | ForEach-Object { ($_ -replace '^\s*[A-Z.|]+\s+', '').Split(' ')[0] }
+            $b = & $new -hide_banner "-$k" | ForEach-Object { ($_ -replace '^\s*[A-Z.|]+\s+', '').Split(' ')[0] }
+            "$k missing: $(($a | Where-Object { $_ -notin $b }) -join ' ')"
           }
-          New-Item -ItemType Directory C:\ac | Out-Null
-          $all.GetEnumerator() | ForEach-Object -Parallel {
-            $ProgressPreference = 'SilentlyContinue'
-            try { Invoke-WebRequest $_.Value -OutFile "C:\ac\$($_.Key).zip"; Expand-Archive "C:\ac\$($_.Key).zip" "C:\ac\$($_.Key)"; "$($_.Key) ok" } catch { "$($_.Key) FAILED $_" }
-          } -ThrottleLimit 8
-          Invoke-WebRequest "$t/cpython-3.12.16-20261110-x86_64-pc-windows-msvc-install_only.tar.gz" -OutFile C:\ac\py.tgz
-          New-Item -ItemType Directory C:\ac\pinned-python | Out-Null; tar -xzf C:\ac\py.tgz -C C:\ac\pinned-python
       - name: The audit policy
         shell: powershell
         run: |
-          Get-ChildItem C:\Windows\schemas\CodeIntegrity\ExamplePolicies | Select-Object -ExpandProperty Name
-          $src = 'C:\Windows\schemas\CodeIntegrity\ExamplePolicies\DefaultWindows_Audit.xml'
-          Copy-Item $src C:\ac\p.xml
+          Copy-Item C:\Windows\schemas\CodeIntegrity\ExamplePolicies\DefaultWindows_Audit.xml C:\ac\p.xml
           Set-CIPolicyIdInfo -FilePath C:\ac\p.xml -PolicyName 'ask' -ResetPolicyID | Out-Null
           Set-RuleOption -FilePath C:\ac\p.xml -Option 3     # audit: nothing is stopped
           Set-RuleOption -FilePath C:\ac\p.xml -Option 14    # the cloud's word counts, as Smart App Control's does
-          ConvertFrom-CIPolicy -XmlFilePath C:\ac\p.xml -BinaryFilePath C:\ac\p.cip | Out-Null
           [xml]$x = Get-Content C:\ac\p.xml; $id = $x.SiPolicy.PolicyID
-          Copy-Item C:\ac\p.cip "C:\ac\$id.cip"
-          reg add HKLM\SYSTEM\CurrentControlSet\Control\CI /v TestFlags /t REG_DWORD /d 0x100 /f
+          ConvertFrom-CIPolicy -XmlFilePath C:\ac\p.xml -BinaryFilePath "C:\ac\$id.cip" | Out-Null
           # the cloud is asked through Defender, which the runner's image has switched off
           Set-Service WinDefend -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service WinDefend -ErrorAction SilentlyContinue
           Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamples -DisableRealtimeMonitoring $false -DisableBlockAtFirstSeen $false -ErrorAction Continue
-          Get-MpComputerStatus | Format-List AMServiceEnabled, RealTimeProtectionEnabled, AntivirusEnabled
-          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ValidateMapsConnection
           appidtel.exe start
           CiTool.exe --update-policy "C:\ac\$id.cip" -json
           Start-Sleep 20
-      - name: Run each, read what Windows says
+      - name: Start each, read what Windows says
         shell: pwsh
         run: |
-          Get-Service applockerfltr, appidsvc, appid -ErrorAction SilentlyContinue | Format-Table Name, Status
           $since = Get-Date
-          $exes = Get-ChildItem C:\ac -Recurse -Include ffmpeg.exe, ffprobe.exe, whisper-cli.exe, whisper-server.exe, node.exe, git.exe, python.exe | Where-Object { $_.FullName -notmatch 'venv|mingw64.libexec' }
-          foreach ($round in 1..2) { foreach ($e in $exes) { try { & $e.FullName --version *> $null } catch { "did not start: $($e.FullName) $_" } }; Start-Sleep 25 }
-          $ev = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since } -ErrorAction SilentlyContinue
-          $ev | Group-Object Id | Select-Object Name, Count | Format-Table
-          foreach ($e in $exes) {
-            $leaf = $e.FullName.Substring(3)
-            $hit = @($ev | Where-Object { $_.Message -like "*$leaf*" })
-            $ids = ($hit | Group-Object Id | Sort-Object Name | ForEach-Object { "$($_.Name)x$($_.Count)" }) -join ' '
-            $sig = (Get-AuthenticodeSignature $e.FullName).Status
-            "{0,-70} signed={1,-10} events={2}" -f $leaf, $sig, $ids
-          }
-          '--- the dlls and other files that would be refused'
-          $ev | Where-Object Id -in 3076, 3077 | ForEach-Object { if ($_.Message -match 'attempted to load (\S.*?) that did not') { $Matches[1] } } | Where-Object { $_ -match '\\ac\\' } | Sort-Object -Unique
-          '--- one of each event'
-          $ev | Where-Object { $_.Message -match '\\ac\\' } | Group-Object Id | ForEach-Object { "[$($_.Name)] $($_.Group[0].Message)"; ([xml]$_.Group[0].ToXml()).Event.EventData.Data | ForEach-Object { "    $($_.Name) = $($_.'#text')" } }
+          $exes = Get-ChildItem C:\ac\new, C:\ac\control -Recurse -Include ffmpeg.exe, ffprobe.exe, whisper-cli.exe, whisper-server.exe, node.exe, git.exe, python.exe | Where-Object { $_.FullName -notmatch 'venv|libexec|ucrt64|mingw64' }
+          foreach ($e in $exes) { try { & $e.FullName $(if ($e.Name -match '^(ff|git|node|python)') { '--version' } else { '--help' }) *> $null } catch { "did not start: $($e.FullName) $_" } }
+          Start-Sleep 15
+          $no = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since; Id = 3076, 3077 } -ErrorAction SilentlyContinue |
+            ForEach-Object { if ($_.Message -match 'attempted to load (.+?) that did not') { $Matches[1] -replace '^\\Device\\HarddiskVolume\d+', 'C:' } } | Where-Object { $_ -like 'C:\ac\*' } | Sort-Object -Unique)
+          foreach ($e in $exes) { "{0,-9} {1}" -f $(if ($no -contains $e.FullName) { 'REFUSED' } else { 'ok' }), $e.FullName.Substring(6) }
+          'every file refused:'; $no
+          if (-not ($no | Where-Object { $_ -like 'C:\ac\control\*ffprobe.exe' })) { Write-Host '::error::the control was not refused: the cloud was not asked, run it again'; exit 1 }
+          # the GPU build of whisper.cpp may be refused: the installer then puts the processor's in its place
+          $bad = @($no | Where-Object { $_ -like 'C:\ac\new\*' -and $_ -notmatch 'vulkan' })
+          if ($bad.Count) { Write-Host "::error::Windows would refuse: $($bad -join ', ')"; exit 1 }

@@ -1,63 +1,57 @@
 # The pinned tools motionmaxxing's Windows installer brings, mirrored here once per set so an install never breaks
-# when an upstream build disappears. whisper.cpp is built here (it publishes no Windows binaries): Vulkan (NVIDIA, AMD,
-# Intel GPUs) and CPU. Each asset gets a .sha256, and tools.json lists them; the installer pins the hashes itself.
+# when an upstream build disappears. whisper.cpp for the GPU (Vulkan: NVIDIA, AMD, Intel) was built here for tools-win-2 and
+# is carried over. Each asset gets a .sha256, and tools.json lists them; the installer pins the hashes itself.
 name: Windows tools
 on:
   workflow_dispatch:
     inputs:
       tag:
         description: "the release to make (tools-win-N)"
-        default: "tools-win-1"
+        default: "tools-win-3"
+      from:
+        description: "the set before it: what hasn't changed is taken from there, byte for byte"
+        default: "tools-win-2"
 permissions:
   contents: write
 env:
-  NODE: "24.22.3"
-  PYTHON: "cpython-3.12.16+20261110-x86_64-pc-windows-msvc-install_only.tar.gz"
-  PYTHON_TAG: "20261110"
-  MINGIT: "2.56.1"
-  MINGIT_TAG: "v2.56.1.windows.1"
-  WHISPER: "v1.9.5"
-  FFMPEG: "ffmpeg-n8.1-latest-win64-gpl-8.1.zip"
+  # The builds most people use, unchanged. Windows' Smart App Control lets an unsigned program start only when Microsoft's
+  # cloud knows that very file: it refused a daily build's ffprobe.exe and the whisper.cpp built here. After making a set,
+  # run "app control check" on it before the installer points there.
+  FFMPEG_TAG: "8.1.2"
+  WHISPER_TAG: "b5907"
 jobs:
   tools:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
-      - name: Vulkan SDK (to build whisper.cpp's Vulkan backend)
+      - name: What stays (Node, Python, MinGit, whisper.cpp for the GPU)
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          Invoke-WebRequest https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe -OutFile vk.exe
-          Start-Process .\vk.exe -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install' -Wait
-          $sdk = Get-ChildItem C:\VulkanSDK | Sort-Object Name -Descending | Select-Object -First 1
-          "VULKAN_SDK=$($sdk.FullName)" | Out-File $env:GITHUB_ENV -Append
-      - name: whisper.cpp (Vulkan and CPU)
-        shell: pwsh
-        run: |
-          git clone --depth 1 --branch $env:WHISPER https://github.com/ggml-org/whisper.cpp src
           New-Item -ItemType Directory out | Out-Null
-          foreach ($kind in 'vulkan','cpu') {
-            $vk = if ($kind -eq 'vulkan') { 'ON' } else { 'OFF' }
-            # quoted: unquoted, PowerShell passes "$vk" itself and CMake reads any such string as ON
-            cmake -S src -B "b-$kind" "-DGGML_VULKAN=$vk" -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DBUILD_SHARED_LIBS=OFF `
-              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF
-            cmake --build "b-$kind" --config Release -j 4 --target whisper-cli whisper-server
-            $d = "whisper-$kind"; New-Item -ItemType Directory $d | Out-Null
-            Copy-Item "b-$kind\bin\Release\*" $d
-            Copy-Item src\LICENSE "$d\LICENSE.txt"
-            & "$d\whisper-cli.exe" --help | Select-Object -First 2
-            # the CPU build must start on a PC with no GPU driver at all: no vulkan-1.dll among what it loads
-            $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$d\whisper-cli.exe"))
-            $hasVk = $bytes.IndexOf('vulkan-1.dll', [StringComparison]::OrdinalIgnoreCase) -ge 0
-            if (($kind -eq 'cpu') -eq $hasVk) { throw "whisper-$kind links vulkan-1.dll: $hasVk" }
-            Compress-Archive -Path "$d\*" -DestinationPath "out\whisper-$($env:WHISPER)-win-x64-$kind.zip"
-          }
-      - name: Node, Python, FFmpeg, MinGit (the pinned upstream builds)
+          gh release download "${{ inputs.from }}" -R $env:GITHUB_REPOSITORY -D out -p 'node-*.zip' -p 'cpython-*.gz' -p 'MinGit-*.zip' -p 'whisper-*-vulkan.zip'
+          if ($LASTEXITCODE) { exit 1 }
+      - name: FFmpeg (gyan.dev's release build) and whisper.cpp for the processor (its own release)
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
-          Invoke-WebRequest "https://nodejs.org/dist/v$env:NODE/node-v$env:NODE-win-x64.zip" -OutFile "out\node-v$env:NODE-win-x64.zip"
-          Invoke-WebRequest "https://github.com/astral-sh/python-build-standalone/releases/download/$env:PYTHON_TAG/$([uri]::EscapeDataString($env:PYTHON))" -OutFile "out\$($env:PYTHON -replace '\+','-')"
-          Invoke-WebRequest "https://github.com/git-for-windows/git/releases/download/$env:MINGIT_TAG/MinGit-$env:MINGIT-64-bit.zip" -OutFile "out\MinGit-$env:MINGIT-64-bit.zip"
-          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$env:FFMPEG" -OutFile "out\$env:FFMPEG"
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_TAG/ffmpeg-$env:FFMPEG_TAG-full_build.zip" -OutFile "out\ffmpeg-$env:FFMPEG_TAG-full_build.zip"
+          Invoke-WebRequest "https://github.com/ggml-org/whisper.cpp/releases/download/$env:WHISPER_TAG/whisper-bin-x64.zip" -OutFile w.zip
+          Expand-Archive w.zip w
+          New-Item -ItemType Directory cpu | Out-Null
+          Copy-Item w\Release\whisper-cli.exe, w\Release\whisper-server.exe, w\Release\whisper.dll, w\Release\ggml*.dll cpu
+          Invoke-WebRequest "https://raw.githubusercontent.com/ggml-org/whisper.cpp/$env:WHISPER_TAG/LICENSE" -OutFile cpu\LICENSE.txt
+          # Microsoft's own runtime beside it (signed, made to be shipped with a program): a clean Windows has none
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object Name -match '^\d+\.\d+\.\d+$' | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          foreach ($f in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','vcomp140.dll') {
+            $at = Get-ChildItem "$($redist.FullName)\x64" -Recurse -Filter $f | Select-Object -First 1
+            if (-not $at) { throw "no $f in $($redist.FullName)" }
+            if ((Get-AuthenticodeSignature $at.FullName).Status -ne 'Valid') { throw "$f is not signed" }
+            Copy-Item $at.FullName cpu
+          }
+          & cpu\whisper-cli.exe --help *> help.txt; if ($LASTEXITCODE) { throw 'whisper-cli does not start' }
+          Compress-Archive -Path cpu\* -DestinationPath "out\whisper-$env:WHISPER_TAG-win-x64-cpu.zip"
       - name: Hashes and tools.json
         shell: pwsh
         run: |
@@ -76,10 +70,8 @@ jobs:
           $notes = @"
           The pinned tools motionmaxxing's Windows installer downloads (x64). Each comes with a .sha256; tools.json lists them.
 
-          - Node.js $env:NODE (MIT): https://nodejs.org/dist/v$env:NODE/
-          - Python 3.12, python-build-standalone $env:PYTHON_TAG (PSF and bundled licences): https://github.com/astral-sh/python-build-standalone/releases/tag/$env:PYTHON_TAG
-          - FFmpeg 8.1 GPL build by BtbN (GPL-3.0; source: https://github.com/BtbN/FFmpeg-Builds and https://git.ffmpeg.org/ffmpeg.git, tag n8.1)
-          - MinGit $env:MINGIT (GPL-2.0; source: https://github.com/git-for-windows/git/tree/$env:MINGIT_TAG)
-          - whisper.cpp $env:WHISPER (MIT), built here from https://github.com/ggml-org/whisper.cpp/tree/$env:WHISPER : Vulkan and CPU, static runtime
+          - Node.js, Python 3.12 (python-build-standalone), MinGit and whisper.cpp for the GPU (Vulkan): the files of ${{ inputs.from }}, unchanged
+          - FFmpeg $env:FFMPEG_TAG GPL build by gyan.dev (GPL-3.0; source: https://www.gyan.dev/ffmpeg/builds/ and https://git.ffmpeg.org/ffmpeg.git, tag n$env:FFMPEG_TAG)
+          - whisper.cpp $env:WHISPER_TAG for the processor (MIT), its own release: https://github.com/ggml-org/whisper.cpp/releases/tag/$env:WHISPER_TAG , with Microsoft's Visual C++ runtime beside it
           "@
           gh release create "${{ inputs.tag }}" (Get-ChildItem out | ForEach-Object FullName) --repo $env:GITHUB_REPOSITORY --title "Windows tools (${{ inputs.tag }})" --notes $notes --latest=false

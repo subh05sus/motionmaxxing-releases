@@ -1,0 +1,49 @@
+# Files the way Windows PowerShell 5.1 writes them (Claude's shell on a PC without Git Bash): "-Encoding utf8" puts a byte
+# order mark in front, ">" writes UTF-16. Every one must still be read by the released studio: its scripts and its server.
+#   gh workflow run powershell-files.yml -R subh05sus/motionmaxxing-releases
+name: powershell files
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  read:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      MM_CODE: ${{ secrets.MM_CODE }}
+      MM_UPDATE: "1"
+    steps:
+      - name: Install (the real line)
+        shell: powershell
+        run: |
+          irm "https://marlicut.com/install.ps1" | iex
+          if (-not (Test-Path "$env:LOCALAPPDATA\motionmaxxing\current\bin\mm.mjs")) { throw 'the install did not finish' }
+      - name: Written by PowerShell 5.1, read by edits.py (the script of report 4efa95f8)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $base = "$env:LOCALAPPDATA\motionmaxxing"
+          (Get-Content "$base\current\package.json" -Raw | ConvertFrom-Json).version
+          $py = (Get-ChildItem "$base\tools\python" -Directory | Where-Object Name -like 'cpython-3.1*' | Select-Object -First 1).FullName + '\python.exe'
+          $env:PYTHONUTF8 = '1'
+          $words = '[{"text":"Gr\u00fc\u00dfe","start":0.1,"end":0.4,"type":"word"},{"text":"weg","start":0.5,"end":0.9,"type":"word"}]'
+          $spans = '[{"text":"weg","kind":"retake"}]'
+          $bad = 0
+          foreach ($how in 'plain', 'Set-Content -Encoding utf8', 'Out-File -Encoding utf8', '>') {
+            $d = Join-Path $env:RUNNER_TEMP ("v" + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory $d | Out-Null
+            $w = "$d\words.raw.json"; $s = "$d\spans.json"
+            switch ($how) {
+              'plain' { [IO.File]::WriteAllText($w, $words); [IO.File]::WriteAllText($s, $spans) }
+              'Set-Content -Encoding utf8' { $words | Set-Content $w -Encoding utf8; $spans | Set-Content $s -Encoding utf8 }
+              'Out-File -Encoding utf8' { $words | Out-File $w -Encoding utf8; $spans | Out-File $s -Encoding utf8 }
+              '>' { $words > $w; $spans > $s }
+            }
+            $first = ([IO.File]::ReadAllBytes($w)[0..3] | ForEach-Object { $_.ToString('x2') }) -join ' '
+            $out = & $py "$base\current\plugin\skills\cut\scripts\edits.py" placed $d 2>&1 | ForEach-Object { "$_" }
+            $code = $LASTEXITCODE
+            "{0,-28} starts {1} -> exit {2}: {3}" -f $how, $first, $code, ($out | Where-Object { $_ } | Select-Object -Last 1)
+            if ($code -or ($out -join '') -notmatch '\[\[1, "retake"\]\]') { $bad++ }
+          }
+          if ($bad) { Write-Host "::error::$bad of 4 were not read"; exit 1 }
+          exit 0

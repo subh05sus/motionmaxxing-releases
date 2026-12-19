@@ -1,8 +1,9 @@
 # Would Windows' Smart App Control let the pinned tools start? It lets an unsigned program run only when Microsoft's cloud
 # knows that very file. An App Control policy with the Intelligent Security Graph option asks the same cloud; in audit mode
 # nothing is stopped and the event log says what would have been. Run on every new tools-win-N before the installer points
-# there. The control: files known to be refused (tools-win-2's ffprobe.exe) must be refused here too, or the cloud was
-# not asked and the run says nothing.
+# there, more than once: its word on a rarely seen file changes (tools-win-2's ffprobe.exe was refused, and let through
+# minutes later). The control is a file nobody can know, a tool with random bytes added: it must be refused, or the
+# cloud was not asked and the run says nothing.
 name: app control check
 on:
   workflow_dispatch:
@@ -29,6 +30,10 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Get-ChildItem C:\ac\zip | ForEach-Object -Parallel { $d = "C:\ac\new\$($_.BaseName)"; New-Item -ItemType Directory $d | Out-Null; tar -xf $_.FullName -C $d } -ThrottleLimit 4
           tar -xf (Get-ChildItem C:\ac\ffmpeg-*.zip).FullName -C C:\ac\control
+          $f = 'C:\ac\control\unknown-ffprobe.exe'
+          Copy-Item (Get-ChildItem C:\ac\control -Recurse -Filter ffprobe.exe).FullName $f
+          $b = [byte[]]::new(64); [Security.Cryptography.RandomNumberGenerator]::Fill($b)
+          $o = [IO.File]::Open($f, 'Append'); $o.Write($b, 0, 64); $o.Close()
       - name: What the FFmpeg builds can do (what the old one had and the new one lacks)
         shell: pwsh
         run: |
@@ -57,14 +62,14 @@ jobs:
         shell: pwsh
         run: |
           $since = Get-Date
-          $exes = Get-ChildItem C:\ac\new, C:\ac\control -Recurse -Include ffmpeg.exe, ffprobe.exe, whisper-cli.exe, whisper-server.exe, node.exe, git.exe, python.exe | Where-Object { $_.FullName -notmatch 'venv|libexec|ucrt64|mingw64' }
-          foreach ($e in $exes) { try { & $e.FullName $(if ($e.Name -match '^(ff|git|node|python)') { '--version' } else { '--help' }) *> $null } catch { "did not start: $($e.FullName) $_" } }
+          $exes = Get-ChildItem C:\ac\new, C:\ac\control -Recurse -Include ffmpeg.exe, ffprobe.exe, unknown-ffprobe.exe, whisper-cli.exe, whisper-server.exe, node.exe, git.exe, python.exe | Where-Object { $_.FullName -notmatch 'venv|libexec|ucrt64|mingw64' }
+          foreach ($e in $exes) { try { & $e.FullName $(if ($e.Name -match '^(ff|git|node|python|unknown)') { '--version' } else { '--help' }) *> $null } catch { "did not start: $($e.FullName) $_" } }
           Start-Sleep 15
           $no = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since; Id = 3076, 3077 } -ErrorAction SilentlyContinue |
             ForEach-Object { if ($_.Message -match 'attempted to load (.+?) that did not') { $Matches[1] -replace '^\\Device\\HarddiskVolume\d+', 'C:' } } | Where-Object { $_ -like 'C:\ac\*' } | Sort-Object -Unique)
           foreach ($e in $exes) { "{0,-9} {1}" -f $(if ($no -contains $e.FullName) { 'REFUSED' } else { 'ok' }), $e.FullName.Substring(6) }
           'every file refused:'; $no
-          if (-not ($no | Where-Object { $_ -like 'C:\ac\control\*ffprobe.exe' })) { Write-Host '::error::the control was not refused: the cloud was not asked, run it again'; exit 1 }
+          if (-not ($no | Where-Object { $_ -like '*unknown-ffprobe.exe' })) { Write-Host '::error::the control was not refused: the cloud was not asked, run it again'; exit 1 }
           # the GPU build of whisper.cpp may be refused: the installer then puts the processor's in its place
           $bad = @($no | Where-Object { $_ -like 'C:\ac\new\*' -and $_ -notmatch 'vulkan' })
           if ($bad.Count) { Write-Host "::error::Windows would refuse: $($bad -join ', ')"; exit 1 }

@@ -4,6 +4,10 @@
 name: powershell files
 on:
   workflow_dispatch:
+    inputs:
+      js:
+        description: "a build's own file reader to try before it is out (a bundled .mjs, base64)"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -47,3 +51,20 @@ jobs:
           }
           if ($bad) { Write-Host "::error::$bad of 4 were not read"; exit 1 }
           exit 0
+      - name: The studio's own reader, and its repair, on files PowerShell 5.1 wrote
+        if: ${{ !cancelled() && inputs.js != '' }}
+        shell: powershell
+        env:
+          JS: ${{ inputs.js }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $d = Join-Path $env:RUNNER_TEMP 'written'; New-Item -ItemType Directory $d | Out-Null
+          $t = '[{"text":"Gr' + [char]0xfc + [char]0xdf + 'e"}]'
+          [IO.File]::WriteAllText("$d\plain.json", $t)
+          $t | Set-Content "$d\set-content.json" -Encoding utf8
+          $t | Out-File "$d\out-file.json" -Encoding utf8
+          $t > "$d\arrow.json"
+          $t | Out-File "$d\big-endian.json" -Encoding bigendianunicode
+          $t | Set-Content "$d\ansi.json"
+          $js = Join-Path $env:RUNNER_TEMP 'probe.mjs'; [IO.File]::WriteAllBytes($js, [Convert]::FromBase64String($env:JS))
+          node $js $d; exit $LASTEXITCODE

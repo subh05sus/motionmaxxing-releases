@@ -1,0 +1,74 @@
+# Which of the pinned Windows tools does Windows' own app control know? Smart App Control lets an unsigned program run
+# only when Microsoft's cloud knows it. The same cloud answers an App Control policy with the Intelligent Security Graph
+# option; in audit mode nothing is stopped, and the event log says what would have been. Compares the pinned set with
+# the other well-known builds of the same tools.
+name: app control check
+on:
+  workflow_dispatch:
+  push:
+    branches: [app-control-check]
+permissions:
+  contents: read
+jobs:
+  ask:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - name: The tools
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $t = 'https://github.com/subh05sus/motionmaxxing-releases/releases/download/tools-win-2'
+          $all = [ordered]@{
+            'pinned-ffmpeg'  = "$t/ffmpeg-n8.1-latest-win64-gpl-8.1.zip"
+            'pinned-whisper-vulkan' = "$t/whisper-v1.9.5-win-x64-vulkan.zip"
+            'pinned-whisper-cpu' = "$t/whisper-v1.9.5-win-x64-cpu.zip"
+            'pinned-node' = "$t/node-v24.22.3-win-x64.zip"
+            'pinned-git' = "$t/MinGit-2.56.1-64-bit.zip"
+            'gyan-8.1.2-full' = 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-full_build.zip'
+            'gyan-8.1.2-essentials' = 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip'
+            'gyan-9.1-full' = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.zip'
+            'upstream-whisper' = 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip'
+          }
+          New-Item -ItemType Directory C:\ac | Out-Null
+          foreach ($k in $all.Keys) {
+            try { Invoke-WebRequest $all[$k] -OutFile "C:\ac\$k.zip"; Expand-Archive "C:\ac\$k.zip" "C:\ac\$k"; "$k ok" } catch { "$k FAILED $_" }
+          }
+          Invoke-WebRequest "$t/cpython-3.12.16-20261110-x86_64-pc-windows-msvc-install_only.tar.gz" -OutFile C:\ac\py.tgz
+          New-Item -ItemType Directory C:\ac\pinned-python | Out-Null; tar -xzf C:\ac\py.tgz -C C:\ac\pinned-python
+      - name: The audit policy
+        shell: powershell
+        run: |
+          Get-ChildItem C:\Windows\schemas\CodeIntegrity\ExamplePolicies | Select-Object -ExpandProperty Name
+          $src = 'C:\Windows\schemas\CodeIntegrity\ExamplePolicies\DefaultWindows_Audit.xml'
+          Copy-Item $src C:\ac\p.xml
+          Set-CIPolicyIdInfo -FilePath C:\ac\p.xml -PolicyName 'ask' -ResetPolicyID | Out-Null
+          Set-RuleOption -FilePath C:\ac\p.xml -Option 3     # audit: nothing is stopped
+          Set-RuleOption -FilePath C:\ac\p.xml -Option 14    # the cloud's word counts, as Smart App Control's does
+          ConvertFrom-CIPolicy -XmlFilePath C:\ac\p.xml -BinaryFilePath C:\ac\p.cip | Out-Null
+          [xml]$x = Get-Content C:\ac\p.xml; $id = $x.SiPolicy.PolicyID
+          Copy-Item C:\ac\p.cip "C:\ac\$id.cip"
+          reg add HKLM\SYSTEM\CurrentControlSet\Control\CI /v TestFlags /t REG_DWORD /d 0x100 /f
+          appidtel.exe start
+          CiTool.exe --update-policy "C:\ac\$id.cip" -json
+          Start-Sleep 20
+      - name: Run each, read what Windows says
+        shell: pwsh
+        run: |
+          Get-Service applockerfltr, appidsvc, appid -ErrorAction SilentlyContinue | Format-Table Name, Status
+          $since = Get-Date
+          $exes = Get-ChildItem C:\ac -Recurse -Include ffmpeg.exe, ffprobe.exe, whisper-cli.exe, whisper-server.exe, node.exe, git.exe, python.exe | Where-Object { $_.FullName -notmatch 'venv|mingw64.libexec' }
+          foreach ($round in 1..2) { foreach ($e in $exes) { try { & $e.FullName --version *> $null } catch { "did not start: $($e.FullName) $_" } }; Start-Sleep 25 }
+          $ev = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since } -ErrorAction SilentlyContinue
+          $ev | Group-Object Id | Select-Object Name, Count | Format-Table
+          foreach ($e in $exes) {
+            $leaf = $e.FullName.Substring(3)
+            $hit = @($ev | Where-Object { $_.Message -like "*$leaf*" })
+            $ids = ($hit | Group-Object Id | Sort-Object Name | ForEach-Object { "$($_.Name)x$($_.Count)" }) -join ' '
+            $sig = (Get-AuthenticodeSignature $e.FullName).Status
+            "{0,-70} signed={1,-10} events={2}" -f $leaf, $sig, $ids
+          }
+          '--- the dlls and other files that would be refused'
+          $ev | Where-Object Id -in 3076, 3077 | ForEach-Object { if ($_.Message -match 'attempted to load (\S.*?) that did not') { $Matches[1] } } | Where-Object { $_ -match '\\ac\\' } | Sort-Object -Unique
+          '--- one of each event'
+          $ev | Where-Object { $_.Message -match '\\ac\\' } | Group-Object Id | ForEach-Object { "[$($_.Name)] $($_.Group[0].Message)"; ([xml]$_.Group[0].ToXml()).Event.EventData.Data | ForEach-Object { "    $($_.Name) = $($_.'#text')" } }

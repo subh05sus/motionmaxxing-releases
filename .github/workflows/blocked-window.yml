@@ -42,9 +42,9 @@ jobs:
         env:
           DEVICE: ${{ inputs.device }}
         run: |
-          function Unpack($b, $to) { $g = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($b)), 'Decompress'); $o = [IO.File]::Create($to); $g.CopyTo($o); $o.Close() }
-          $ps1, $probe = $env:DEVICE -split ','
-          Unpack $ps1 "$env:RUNNER_TEMP\mm-device.ps1"; Unpack $probe "$env:RUNNER_TEMP\probe.mjs"
+          $node = "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe"
+          & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" DEVICE 0 "$env:RUNNER_TEMP\mm-device.ps1"; if ($LASTEXITCODE) { exit 1 }
+          & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" DEVICE 1 "$env:RUNNER_TEMP\probe.mjs"; if ($LASTEXITCODE) { exit 1 }
           & "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe" "$env:RUNNER_TEMP\probe.mjs" "$env:LOCALAPPDATA\motionmaxxing\current\app\win\mm-device.exe" "$env:RUNNER_TEMP\mm-device.ps1"
           if ($LASTEXITCODE) { exit 1 }
       - name: Windows refuses both programs from here on
@@ -73,13 +73,15 @@ jobs:
           "Windows says: $said"
           if (-not $said) { throw 'the window still starts: this run proves nothing' }
       - name: The copy to try
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           MMJS: ${{ inputs.mm }}
         run: |
-          function Unpack($b, $to) { $g = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($b)), 'Decompress'); $o = [IO.File]::Create($to); $g.CopyTo($o); $o.Close() }
-          if ($env:MMJS) { Unpack $env:MMJS "$env:LOCALAPPDATA\motionmaxxing\current\bin\mm.mjs"; 'mm.mjs laid over' }
+          $node = "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe"
+          if ($env:MMJS) { & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" MMJS 0 "$env:LOCALAPPDATA\motionmaxxing\current\bin\mm.mjs"; if ($LASTEXITCODE) { exit 1 }; 'mm.mjs laid over' }
       - name: mm, the shortcuts, the installer
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           SCRIPT: ${{ inputs.script }}
@@ -133,7 +135,8 @@ jobs:
 
           # the installer's end, as mm update runs it (its own Windows PowerShell 5.1)
           $ps1 = "$env:RUNNER_TEMP\install.ps1"
-          if ($env:SCRIPT) { $g = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($env:SCRIPT)), 'Decompress'); $o = [IO.File]::Create($ps1); $g.CopyTo($o); $o.Close() }
+          $node = "$base\tools\node\node.exe"
+          if ($env:SCRIPT) { & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" SCRIPT 0 $ps1 }
           else { Invoke-WebRequest https://marlicut.com/install.ps1 -OutFile $ps1 }
           $said = powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -Raw '$ps1' | iex" *>&1 | Out-String
           $said

@@ -64,6 +64,10 @@ jobs:
           $since = Get-Date
           $exes = Get-ChildItem C:\ac\new, C:\ac\control -Recurse -Include ffmpeg.exe, ffprobe.exe, unknown-ffprobe.exe, whisper-cli.exe, whisper-server.exe, node.exe, git.exe, python.exe | Where-Object { $_.FullName -notmatch 'venv|libexec|ucrt64|mingw64' }
           foreach ($e in $exes) { try { & $e.FullName $(if ($e.Name -match '^(ff|git|node|python|unknown)') { '--version' } else { '--help' }) *> $null } catch { "did not start: $($e.FullName) $_" } }
+          # whisper.cpp's work is in DLLs (one per kind of processor), judged like programs: each is loaded, not only those --help needs
+          $dlls = @(Get-ChildItem C:\ac\new -Recurse -Filter *.dll | Where-Object { $_.FullName -match '\\whisper-[^\\]+-cpu\\' })
+          foreach ($d in $dlls) { try { [void][Runtime.InteropServices.NativeLibrary]::Load($d.FullName); "loaded    $($d.Name)" } catch { "did not load: $($d.Name) $($_.Exception.Message)" } }
+          if (-not $dlls.Count) { Write-Host '::error::no whisper.cpp DLLs found to load'; exit 1 }
           Start-Sleep 15
           $no = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since; Id = 3076, 3077 } -ErrorAction SilentlyContinue |
             ForEach-Object { if ($_.Message -match 'attempted to load (.+?) that did not') { $Matches[1] -replace '^\\Device\\HarddiskVolume\d+', 'C:' } } | Where-Object { $_ -like 'C:\ac\*' } | Sort-Object -Unique)

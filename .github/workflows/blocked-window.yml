@@ -36,17 +36,6 @@ jobs:
           if (-not (Test-Path "$base\current\bin\mm.mjs")) { Get-Content "$base\install.log" -Tail 60 -ErrorAction SilentlyContinue; throw 'the install did not finish' }
           "$base\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           Get-ChildItem "$base\current\app\win\*.exe" | Get-FileHash | Format-List Hash, Path
-      - name: The sign-in helper and its stand-in agree
-        if: inputs.device != ''
-        shell: pwsh
-        env:
-          DEVICE: ${{ inputs.device }}
-        run: |
-          $node = "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe"
-          & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" DEVICE 0 "$env:RUNNER_TEMP\mm-device.ps1"; if ($LASTEXITCODE) { exit 1 }
-          & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" DEVICE 1 "$env:RUNNER_TEMP\probe.mjs"; if ($LASTEXITCODE) { exit 1 }
-          & "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe" "$env:RUNNER_TEMP\probe.mjs" "$env:LOCALAPPDATA\motionmaxxing\current\app\win\mm-device.exe" "$env:RUNNER_TEMP\mm-device.ps1"
-          if ($LASTEXITCODE) { exit 1 }
       - name: Windows refuses both programs from here on
         if: ${{ !cancelled() }}
         shell: powershell
@@ -81,6 +70,7 @@ jobs:
           $node = "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe"
           if ($env:MMJS) { & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" MMJS 0 "$env:LOCALAPPDATA\motionmaxxing\current\bin\mm.mjs"; if ($LASTEXITCODE) { exit 1 }; 'mm.mjs laid over' }
       - name: mm, the shortcuts, the installer
+        timeout-minutes: 8
         if: ${{ !cancelled() }}
         shell: pwsh
         env:
@@ -152,8 +142,24 @@ jobs:
           if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
           exit 0
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: always()
         with: { name: shots, path: C:\shots }
+  helper:
+    if: inputs.device != ''
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - *install
+      - name: The sign-in helper and its stand-in agree
+        shell: pwsh
+        env:
+          DEVICE: ${{ inputs.device }}
+        run: |
+          $node = "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe"
+          & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" DEVICE 0 "$env:RUNNER_TEMP\mm-device.ps1"; if ($LASTEXITCODE) { exit 1 }
+          & $node -e "const [k,i,to]=process.argv.slice(1);require('fs').writeFileSync(to,require('zlib').gunzipSync(Buffer.from(process.env[k].split(',')[i],'base64')))" DEVICE 1 "$env:RUNNER_TEMP\probe.mjs"; if ($LASTEXITCODE) { exit 1 }
+          & "$env:LOCALAPPDATA\motionmaxxing\tools\node\node.exe" "$env:RUNNER_TEMP\probe.mjs" "$env:LOCALAPPDATA\motionmaxxing\current\app\win\mm-device.exe" "$env:RUNNER_TEMP\mm-device.ps1"
+          if ($LASTEXITCODE) { exit 1 }
   ask:
     runs-on: windows-2025
     timeout-minutes: 25

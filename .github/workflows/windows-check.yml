@@ -2,6 +2,7 @@
 # checks, the engine's setup, every installed script's self-check, and one whole edit with no Claude (a spoken test clip
 # made here: transcribe, cut, captions, plan, a draft render). Run after a release has its Windows package:
 #   gh workflow run windows-check.yml -R subh05sus/motionmaxxing-releases
+#   gh workflow run windows-check.yml -R subh05sus/motionmaxxing-releases -f version=X.Y.Z -f sha256=...   (before it is offered)
 # Secret MM_CODE: a code the site accepts for installs.
 name: windows check
 on:
@@ -10,6 +11,12 @@ on:
       site:
         description: "The site whose install.ps1 to run"
         default: "https://marlicut.com"
+      version:
+        description: "Try a package before it is offered (X.Y.Z): its version, put over the installed one"
+        default: ""
+      sha256:
+        description: "That package's sha256"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -28,6 +35,29 @@ jobs:
           $base = Join-Path $env:LOCALAPPDATA 'motionmaxxing'
           if (-not (Test-Path "$base\current\bin\mm.mjs")) { Get-Content "$base\install.log" -Tail 80 -ErrorAction SilentlyContinue; throw 'the install did not finish' }
           "$base\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: The package that is not offered yet, over the installed one
+        if: ${{ inputs.version != '' }}
+        shell: pwsh
+        env:
+          V: ${{ inputs.version }}
+          SHA: ${{ inputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:V -notmatch '^\d+\.\d+\.\d+$' -or $env:SHA -notmatch '^[0-9a-f]{64}$') { throw 'a version and its sha256, please' }
+          $base = Join-Path $env:LOCALAPPDATA 'motionmaxxing'
+          $zip = Join-Path $env:RUNNER_TEMP 'next.zip'
+          curl.exe -fsSL -H "Authorization: Bearer $env:MM_CODE" -o $zip "$env:SITE/api/download/$env:V/motionmaxxing-$env:V-windows-x64.zip"
+          if ($LASTEXITCODE) { throw 'the download did not come' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:SHA) { throw 'not the package that was built' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\next"
+          $from = (Get-ChildItem "$env:RUNNER_TEMP\next" -Directory | Select-Object -First 1).FullName
+          node "$base\current\bin\mm.mjs" stop
+          $to = "$base\app\$env:V"
+          Move-Item $from $to
+          Push-Location $to; & "$base\tools\node\npm.cmd" ci --omit=dev --no-audit --no-fund --loglevel=error; if ($LASTEXITCODE) { throw 'npm ci' }; Pop-Location
+          cmd.exe /d /c rmdir "$base\current"
+          New-Item -ItemType Junction -Path "$base\current" -Target $to | Out-Null
+          Remove-Item $zip
       - name: Version and mm check
         shell: pwsh
         run: |
@@ -126,6 +156,45 @@ jobs:
           if (-not (Test-Path $out) -or (Get-Item $out).Length -lt 50000) { throw 'no draft render' }
           ffprobe -hide_banner -v error -show_entries format=duration:stream=width,height -of default=nw=1 $out
           Get-Content "$e\captions.txt" -ErrorAction SilentlyContinue | Select-Object -First 10
+      - name: One film (its graphics drawn in Chrome, laid behind the cut-out, rendered)
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'motionmaxxing\current'
+          $tools = Join-Path $env:LOCALAPPDATA 'motionmaxxing\tools'
+          $env:Path = "$tools\ffmpeg\bin;$tools\node;$tools\whisper;$tools\git\cmd;$env:Path"
+          $env:MM_LIBRARY = Join-Path $env:RUNNER_TEMP 'lib'
+          $py = Join-Path $env:USERPROFILE '.motionmaxxing\venv\Scripts\python.exe'
+          $film = @'
+          """One film drawn the way an edit does it, on an edit that has its cut, captions and plan: python ci-film.py <plugin> <edit>"""
+          import json, subprocess, sys, time
+          from pathlib import Path
+          plugin, edit = Path(sys.argv[1]), Path(sys.argv[2])
+          M = plugin / "skills" / "motion" / "scripts" / "motion.py"
+          dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(edit / "cut.mp4")], capture_output=True, text=True, check=True).stdout)
+          (edit / "motion" / "film").mkdir(parents=True, exist_ok=True)
+          (edit / "motion" / "film" / "story.json").write_text(json.dumps({"accent": "#635bff", "idea": {"thread": "One sheet of glass is the edit", "peak": "Ready"}, "beats": [
+              {"t": 0, "shot": "rows", "data": {"rows": [{"text": "Cut the pauses", "state": "ok", "at": 0.3, "stateAt": 0.8}, {"text": "Write the captions", "at": 1.0}]}},
+              {"t": round(dur * 0.4, 2), "shot": "pair", "data": {"a": {"text": "Your clip", "at": 0}, "b": {"text": "The studio", "at": 0.4}, "ask": "Ready?", "askAt": 0.8, "answer": "Ready", "answerAt": 1.4}},
+              {"t": round(dur * 0.7, 2), "shot": "count", "light": "dark", "data": {"value": "1", "label": "draft", "at": 0.2}}]}), encoding="utf-8")
+          def go(*a):
+              t = time.time()
+              r = subprocess.run([sys.executable, *map(str, a)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+              print(f"== {Path(a[0]).name} {a[1]} {' '.join(map(str, a[3:]))}: exit {r.returncode}, {time.time() - t:.0f} s\n" + (r.stdout + r.stderr)[-1800:], flush=True)
+              return r.returncode
+          bad = go(plugin / "lib" / "mm" / "profile.py", "style", edit) + go(M, "film", edit, "--build") + go(M, "assemble", edit)
+          clips = sorted((edit / "motion").glob("f[0-9][0-9]/renders/clip.mp4"))
+          print("clips", [(c.parts[-3], c.stat().st_size) for c in clips])
+          for c in clips:   # a black or empty picture is a film that was not drawn
+              px = subprocess.run(["ffmpeg", "-v", "error", "-sseof", "-0.5", "-i", str(c), "-frames:v", "1", "-vf", "scale=64:114,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+              print(c.parts[-3], "light", min(px, default=0), "to", max(px, default=0))
+              bad += max(px, default=0) - min(px, default=0) < 60
+          bad += len(clips) != 3
+          bad += go(plugin / "skills" / "edit" / "scripts" / "edit.py", "render", edit, "--draft")
+          sys.exit(1 if bad else 0)
+          '@
+          Set-Content "$env:RUNNER_TEMP\film.py" $film -Encoding utf8
+          & $py "$env:RUNNER_TEMP\film.py" (Join-Path $app 'plugin') (Join-Path $env:MM_LIBRARY 'edits\ci')
+          if ($LASTEXITCODE) { throw 'the film was not made' }
       - name: Gather the logs
         if: always()
         shell: pwsh
